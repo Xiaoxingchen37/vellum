@@ -215,6 +215,12 @@ def _context(ws: Workspace, pages: list[int], new_blocks: bool = True, skip_head
     return "\n".join(lines)
 
 
+_PEEK_RULE = """\
+【下面框里是**下一页**的文字，不是本批内容】
+- 只用来补完本批最后一段那句跨页的话；接不上（页首先排着表格、图注或新标题）就当它不存在。
+- 绝不为它建块，也别重复输出：那部分由下一页自己的批次负责，这里重复一遍就成了重复段落。"""
+
+
 def _page_texts(ws: Workspace, pages: list[int]) -> str:
     texts = []
     paper = ws.load("paper")
@@ -238,11 +244,14 @@ def peek_note(engine: str, pages: list[int], peek: list[int]) -> str:
     if peek:  # 附图不带页码：说清楚顺序（translate 里按页码排好了）
         out.append("附上的原页图按页码排，依次是第 " + "、".join(map(str, sorted({*pages, *peek}))) + " 页。")
     for n in peek:
-        img = f"看附上的第 {n} 页原页图"
+        img = f"第 {n} 页原页图"
         if n > pages[-1]:
-            out.append(f"另外用 {img} 的开头：只用来把本批最后一段补完整（那段可能接着写到第 {n} 页，页首也可能先排着表格或图），第 {n} 页其余内容不要输出。")
+            out.append(f"另附的{img}是**下一页**，只用来补完本批最后一段那句跨页的话；"
+                       f"其余内容不要输出，也不要为它建块。"
+                       f"下一页上的图和表**不属于本批**——本批的图块只能来自第 {'、'.join(map(str, pages))} 页，"
+                       f"不要把下一页的 Figure 或 Table 挂到本批的最后一段上。")
         else:
-            out.append(f"另外用 {img} 的末尾：只用来判断第 {pages[0]} 页开头哪些是第 {n} 页那段的续文，第 {n} 页的内容不要输出。")
+            out.append(f"另附的{img}是**上一页**，只用来判断第 {pages[0]} 页开头哪些是它的续文；其余内容不要输出。")
     return "\n" + "\n".join(out) if out else ""
 
 
@@ -250,7 +259,8 @@ def translate(ws: Workspace, pages: list[int], engine: str, next_head: str, skip
     """front：分段并行时每段第一批的前文参考（见 front_context）。"""
     look = ""
     if next_head:
-        look = ("\n===== 下一页开头（只用来把本批最后一段补完整，其余不要翻译）=====\n" + next_head)
+        look = ("\n\n" + _PEEK_RULE
+                + "\n\n===== 下一页开头（只是参考，不要为它建块）=====\n" + next_head)
     see = ""
     if engine == "attached":
         see = "\n附上了这几页的原页图，以原页为准核对公式、表格和阅读顺序（双栏论文按栏读）。抽取的文字只作参考。"
