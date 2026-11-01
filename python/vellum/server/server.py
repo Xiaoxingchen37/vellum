@@ -98,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -337,14 +339,23 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         if self.headers.get("X-Token") != self.app.token:  # 挡住别的网页跨站写
+            # Must not keep the connection alive here: the request body was never
+            # read, so HTTP/1.1 keep-alive makes the unread bytes be parsed as the
+            # next request line (browsers then report a bogus 501 "Unsupported
+            # method" on the *following* call).
+            self.close_connection = True
             return self._json(403, {"error": "bad token"})
         try:
             with self.app.location.request("POST", self.path):
                 self._post()
         except (ValueError, KeyError) as e:
+            # The gate may reject before the body is consumed (library is being
+            # moved); dropping the connection keeps keep-alive from desyncing.
+            self.close_connection = True
             self._json(400, {"error": str(e)})
         except Exception as e:  # noqa: BLE001
             log.exception("请求出错 %s", self.path)
+            self.close_connection = True
             self._json(500, {"error": f"{type(e).__name__}: {e}"})
 
     def _presence(self):

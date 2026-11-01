@@ -87,6 +87,7 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
   const { push } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const reloadSeq = useRef(0);
+  const prefsReadFailed = useRef(false);
 
   useEffect(() => {
     try {
@@ -125,19 +126,27 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
         const expanded = (library as Record<string, unknown>).all_expanded;
         if (typeof expanded === "boolean") setAllExpanded(expanded);
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        // Never let a failed read trigger a write-back of the empty defaults:
+        // that would wipe the categories stored on disk.
+        prefsReadFailed.current = true;
+        push(error instanceof Error ? `读取偏好设置失败：${error.message}` : "读取偏好设置失败", "err");
+      })
       .finally(() => {
         if (alive) setPrefsLoaded(true);
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [push]);
 
   useEffect(() => {
-    if (!prefsLoaded) return;
-    void savePrefs({ library: { custom_categories: customCategories, all_expanded: allExpanded } }).catch(() => undefined);
-  }, [allExpanded, customCategories, prefsLoaded]);
+    if (!prefsLoaded || prefsReadFailed.current) return;
+    void savePrefs({ library: { custom_categories: customCategories, all_expanded: allExpanded } })
+      .catch((error) => {
+        push(error instanceof Error ? `保存分类失败：${error.message}` : "保存分类失败", "err");
+      });
+  }, [allExpanded, customCategories, prefsLoaded, push]);
 
   const reload = useCallback(async () => {
     const requestSeq = ++reloadSeq.current;

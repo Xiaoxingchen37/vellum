@@ -31,9 +31,18 @@ export function getPrefs(): Promise<Record<string, unknown>> {
   return api<Record<string, unknown>>("/api/prefs");
 }
 
-export function savePrefs(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function savePrefs(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+  // The first write can race the initial /api/library call that hands out the
+  // session token; without it the server rejects the write with 403 and the
+  // change is silently lost. Fetch the token first when we don't have one yet.
+  if (!sessionToken) {
+    await getLibrary()
+      .then((r) => setSessionToken(r.token))
+      .catch(() => undefined);
+  }
   return api<Record<string, unknown>>("/api/prefs", {
     method: "POST",
+    headers: { "X-Token": sessionToken },
     body: JSON.stringify(patch),
   });
 }
