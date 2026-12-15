@@ -207,15 +207,27 @@ def _page_regions(page, captions, occupied, render, running=()):
         # Vector plots can put labels just outside their paths. Keep those labels,
         # while excluding body paragraphs and captions belonging to other figures.
         # 标签可以一个挨一个连出去（图里的小标题、坐标轴说明常是 PDF 文字）。
-        labels, pending = [], [b for b in words + marks if not _covered(b, others)]
+        drawing = _bounds(selected)
+        cap = caption["box"]
+        single_left = drawing[2] <= 0.52 and cap[2] <= 0.52
+        single_right = drawing[0] >= 0.48 and cap[0] >= 0.48
+        labels, pending = [], [
+            b for b in words + marks
+            if not _covered(b, others)
+            and not (single_left and b[0] >= 0.48)
+            and not (single_right and b[2] <= 0.52)
+        ]
         while True:
-            near = [b for b in pending if any(_distance(b, g, aspect) <= .03 for g in selected + labels)]
+            near = [
+                b for b in pending
+                if any(_distance(b, g, aspect) <= .025 for g in selected)
+                or any(_distance(b, g, aspect) <= .018 and _clear_gap(b, g, occupied) for g in labels)
+            ]
             if not near:
                 break
             labels.extend(near)
             pending = [b for b in pending if b not in near]
         bounds = _bounds(selected + labels + [caption["box"]])
-        cap, drawing = caption["box"], _bounds(selected)
         # 截图只要图本身：题注那几行字已经作为文字显示在图下面了。
         crop = _bounds(selected + [b for b in labels if not _covered(b, [cap], .5)])
         # 题注整个在图下方（或上方）时，图框不越过题注继续往外扩；侧边题注和图上下重叠，不受限。
@@ -311,7 +323,7 @@ def locate_figures(root: Path, blocks: list[dict], layout: dict) -> dict[str, di
             continue
         hint = figure_box(block.get("box")) if block.get("page") == loc["page"] else None
         by_page.setdefault(loc["page"], {})[block["id"]] = {
-            "box": loc["box"], "type": block["type"], "caption_pos": block.get("caption_pos", "below"),
+            "box": loc["box"], "type": block["type"], "caption_pos": block.get("caption_pos") or ("above" if block["type"] == "table" else "below"),
             "fixed": loc.get("src") == "manual", "hint": hint}
     # Keep fixed captions as blockers only on pages with a figure that needs work.
     by_page = {pn: captions for pn, captions in by_page.items()
@@ -332,7 +344,11 @@ def locate_figures(root: Path, blocks: list[dict], layout: dict) -> dict[str, di
                 if not any(c["type"] == "figure" for c in captions.values()) or not 1 <= pn <= len(pdf.pages):
                     continue
                 occupied = [box for bid, loc in layout.items() if bid not in caption_ids and loc["page"] == pn
-                            for box in loc.get("boxes") or [loc["box"]]]
+                            for box in loc.get("boxes") or [loc["box"]]] + [
+                    box for bid, loc in layout.items()
+                    if bid not in caption_ids and (loc.get("cont") or {}).get("page") == pn
+                    for box in (loc["cont"].get("boxes") or [])
+                ]
                 def render(erase, pn=pn):
                     try:
                         return figure_pixels.visible_mask(root / "source.pdf", pn - 1, erase)

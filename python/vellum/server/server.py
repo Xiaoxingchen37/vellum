@@ -21,7 +21,6 @@ from ..translate import langs
 from ..library import trash
 from . import settings_api, library_api, jobs_api, paper_api, wsock
 from ..app.log import log, tail
-from ..bulk import api as bulk_api
 from .jobs import Jobs
 from ..library.library import Library
 from ..app.i18n import tr
@@ -76,6 +75,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+            self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
             self.send_header("Vary", "Origin")
         super().end_headers()
 
@@ -250,8 +250,6 @@ class Handler(BaseHTTPRequestHandler):
         location = library_api.get(app, path)
         if location is not None:
             return self._json(200, location)
-        if path in bulk_api.GET:
-            return self._json(200, bulk_api.get(app, path))
         if path == "/api/library":
             cfg = config.load()
             return self._json(200, {"items": lib.list(), "token": app.token, "jobs": app.jobs.small_status(),
@@ -323,7 +321,10 @@ class Handler(BaseHTTPRequestHandler):
                 version = ws.versions()[parts[5]]
                 return self._json(200, {"data": ws.load(parts[5]), "version": version})
         if path.startswith("/p/"):
-            _, _, pid, rel = path.split("/", 3)
+            parts = path.split("/", 3)
+            if len(parts) < 4 or not parts[2] or not parts[3]:
+                return self._json(404, {"error": "not found"})
+            _, _, pid, rel = parts
             ws = lib.ws(pid)
             if ws and app.location.status == "idle" and rel.startswith("pages/") and "w=" in url.query:  # 原页面板用的小一号图，第一次请求时生成
                 try:
@@ -361,7 +362,8 @@ class Handler(BaseHTTPRequestHandler):
     def _presence(self):
         """页面开着就一直连着这条 WebSocket；断开就是页面关了（见 presence.py）。"""
         host = self.headers.get("Host") or ""
-        if self.headers.get("Origin") not in (None, f"http://{host}"):  # 别的网站不能来占着
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != f"http://{host}" and not _is_allowed_origin(origin):  # 别的网站不能来占着
             self.close_connection = True
             return self._json(403, {"error": "bad origin"})
         p = self.app.presence
@@ -384,8 +386,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, library_api.post(app, path, json.loads(self._body() or b"{}")))
         if path in jobs_api.POST:  # 一键停止翻译
             return self._json(200, jobs_api.post(app, path, json.loads(self._body() or b"{}")))
-        if path in bulk_api.POST:  # 从 Zotero 迁移、导入文件夹
-            return self._json(200, bulk_api.post(app, path, json.loads(self._body() or b"{}")))
         if path == "/api/update":  # 开关“自动检查新版本”
             config.save({"check_updates": bool(json.loads(self._body() or b"{}").get("enabled"))})
             return self._json(200, updates.check())

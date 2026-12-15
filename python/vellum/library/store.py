@@ -172,7 +172,7 @@ def apply_ops(reader: dict, ops: list[dict]) -> list[str]:
                 progress.update({"block": op.get("block"), "at": at})
                 if op.get("ratio") is not None:
                     progress["ratio"] = op["ratio"]
-            applied.append("progress")
+                applied.append("progress")
     if applied:
         reader["rev"] = int(reader.get("rev", 0)) + 1
     return applied

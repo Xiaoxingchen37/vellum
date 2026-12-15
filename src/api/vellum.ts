@@ -31,28 +31,12 @@ export function getPrefs(): Promise<Record<string, unknown>> {
   return api<Record<string, unknown>>("/api/prefs");
 }
 
-export async function savePrefs(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
-  // The first write can race the initial /api/library call that hands out the
-  // session token; without it the server rejects the write with 403 and the
-  // change is silently lost. Fetch the token first when we don't have one yet.
-  if (!sessionToken) {
-    await getLibrary()
-      .then((r) => setSessionToken(r.token))
-      .catch(() => undefined);
-  }
-  return api<Record<string, unknown>>("/api/prefs", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify(patch),
-  });
+export function savePrefs(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>("/api/prefs", patch);
 }
 
 export function patchLibraryTags(changes: { id: string; tags: string[] }[]): Promise<{ ok: boolean; updated: number }> {
-  return api<{ ok: boolean; updated: number }>("/api/library/patch-tags", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify({ changes }),
-  });
+  return postJson<{ ok: boolean; updated: number }>("/api/library/patch-tags", { changes });
 }
 
 export function getState(id: string): Promise<ReaderPayload> {
@@ -81,11 +65,7 @@ export function getLibraryLocation(): Promise<LibraryLocation> {
 
 /** Ask the backend to pop the native "pick a folder" dialog. */
 export function pickFolder(title: string): Promise<{ supported: boolean; path: string }> {
-  return api<{ supported: boolean; path: string }>("/api/library/pick-folder", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify({ title }),
-  });
+  return postJson<{ supported: boolean; path: string }>("/api/library/pick-folder", { title });
 }
 
 /**
@@ -97,11 +77,7 @@ export function moveLibrary(
   path: string,
   mode: "copy" | "use" | "merge" = "copy",
 ): Promise<{ ok: boolean; path: string; copied?: number; message?: string; restart_required?: boolean }> {
-  return api("/api/library/move", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify({ path, mode }),
-  });
+  return postJson("/api/library/move", { path, mode });
 }
 
 /** Restart the sidecar (used after changing the library location). */
@@ -254,6 +230,7 @@ export function deleteChatThread(id: string, thread: string): Promise<unknown> {
 
 /** The session token issued by the sidecar; required on every POST. */
 let sessionToken = "";
+let tokenPromise: Promise<string> | null = null;
 
 export function setSessionToken(token: string): void {
   sessionToken = token || "";
@@ -263,53 +240,61 @@ export function getSessionToken(): string {
   return sessionToken;
 }
 
-function post<T>(id: string, action: string, body: unknown): Promise<T> {
-  return api<T>(`/api/p/${encodeURIComponent(id)}/${action}`, {
+async function ensureSessionToken(): Promise<string> {
+  if (sessionToken) return sessionToken;
+  if (!tokenPromise) {
+    // The first write can race the initial /api/library call that hands out the
+    // session token; without it the server rejects the write with 403.
+    tokenPromise = getLibrary()
+      .then((r) => {
+        setSessionToken(r.token);
+        return sessionToken;
+      })
+      .catch(() => "")
+      .finally(() => {
+        tokenPromise = null;
+      });
+  }
+  return tokenPromise;
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const token = await ensureSessionToken();
+  return api<T>(path, {
     method: "POST",
-    headers: { "X-Token": sessionToken },
+    headers: { "X-Token": token },
     body: JSON.stringify(body),
   });
+}
+
+function post<T>(id: string, action: string, body: unknown): Promise<T> {
+  return postJson<T>(`/api/p/${encodeURIComponent(id)}/${action}`, body);
 }
 
 /** Save a config patch (engine, model, page cap, target language). */
 export function saveConfig(patch: Record<string, unknown>): Promise<ConfigResponse> {
-  return api<ConfigResponse>("/api/config", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify(patch),
-  });
+  return postJson<ConfigResponse>("/api/config", patch);
 }
 
 export function saveChatModels(body: Record<string, unknown>): Promise<ChatModelsResponse> {
-  return api<ChatModelsResponse>("/api/chat/models", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify(body),
-  });
+  return postJson<ChatModelsResponse>("/api/chat/models", body);
 }
 
 export function testEngine(
   engine: string,
   openai?: Record<string, unknown>,
 ): Promise<{ ok: boolean; message: string }> {
-  return api<{ ok: boolean; message: string }>("/api/config/test", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify({ engine, ...(openai ? { openai } : {}) }),
-  });
+  return postJson<{ ok: boolean; message: string }>("/api/config/test", { engine, ...(openai ? { openai } : {}) });
 }
 
 /** Ask the provider's /models endpoint what it serves (settings "获取模型列表"). */
 export function listModels(body: {
   base_url: string;
   preset?: string;
+  api?: string;
   api_key?: string;
 }): Promise<{ ok: boolean; models?: string[]; message?: string }> {
-  return api<{ ok: boolean; models?: string[]; message?: string }>("/api/models/list", {
-    method: "POST",
-    headers: { "X-Token": sessionToken },
-    body: JSON.stringify(body),
-  });
+  return postJson<{ ok: boolean; models?: string[]; message?: string }>("/api/models/list", body);
 }
 
 export async function artifactUrl(id: string, rel: string): Promise<string> {
@@ -326,9 +311,10 @@ export function sourcePdfUrl(id: string): Promise<string> {
 /** Download a self-contained offline HTML reader for one paper. */
 export async function exportPaper(id: string, mobile = false): Promise<void> {
   const base = await backendUrl();
+  const token = await ensureSessionToken();
   const response = await fetch(
     `${base}/api/p/${encodeURIComponent(id)}/export${mobile ? "?mobile=1" : ""}`,
-    { headers: { "X-Token": sessionToken } },
+    { headers: token ? { "X-Token": token } : {} },
   );
   if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
   const blob = await response.blob();

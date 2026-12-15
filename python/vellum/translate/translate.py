@@ -74,7 +74,7 @@ def scope_pages(ws: Workspace, scope: str | None) -> list[int] | None:
     return None
 
 
-HEAD_CHARS = 700    # 看下一页开头多少字：只够把跨页那半句读完，不用来翻译
+HEAD_CHARS = 1500   # 看下一页开头多少字：即使页首先排着大图图注或表格，也尽量能看到跨页那半句的续文
 
 
 def _next_head(ws: Workspace, n: int, whole: bool = False) -> str:
@@ -82,7 +82,7 @@ def _next_head(ws: Workspace, n: int, whole: bool = False) -> str:
     p = ws.root / "extract" / f"page-{n:03d}.txt"
     if not p.exists():
         return ""
-    text = p.read_text(encoding="utf-8")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", p.read_text(encoding="utf-8"))
     return text if whole else text[:HEAD_CHARS]
 
 
@@ -119,24 +119,124 @@ def _taken(ws: Workspace, batch: list[int]) -> set[str]:
     return {b["id"] for b in ws.load("paper").get("blocks", []) if b.get("page") not in batch}
 
 
+def _repair_text(v: str, fix_dollar: bool = True) -> str:
+    ctrl_re = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+    fixed = (v.replace("\x0crac", r"\frac")
+              .replace("\x08ar", r"\bar")
+              .replace("\x08eta", r"\beta")
+              .replace("\x08egin", r"\begin")
+              .replace("\x09ext", r"\text")
+              .replace("\x09au", r"\tau")
+              .replace("\x09heta", r"\theta")
+              .replace("\x09imes", r"\times")
+              .replace("\x09o", r"\to")
+              .replace("\x0dho", r"\rho")
+              .replace("\x0dight", r"\right"))
+    fixed = ctrl_re.sub("", fixed)
+    if fix_dollar and len(re.findall(r"(?<!\\)(?:\\\\)*\$", fixed)) % 2 != 0:
+        fixed += "$"
+    return fixed
+
+
 def _local_repair_blocks(blocks: list[dict]) -> None:
     """本地自动修复模型返回的轻微 TeX 控制字符和未闭合 $，避免触发昂贵的二次 LLM 调用。"""
-    ctrl_re = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
     for b in blocks:
         if not isinstance(b, dict):
             continue
         for k in ("zh", "en", "caption_zh", "caption_en", "image_zh", "image_en", "tex"):
             v = b.get(k)
             if isinstance(v, str):
-                fixed = (v.replace("\x0crac", r"\frac")
-                          .replace("\x08ar", r"\bar")
-                          .replace("\x08eta", r"\beta")
-                          .replace("\x0calpha", r"\alpha")
-                          .replace("\x09ext", r"\text"))
-                fixed = ctrl_re.sub("", fixed)
-                if (fixed.count("$") - fixed.count(r"\$")) % 2 != 0:
-                    fixed += "$"
-                b[k] = fixed
+                b[k] = _repair_text(v, fix_dollar=(k != "tex"))
+        items = b.get("items")
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    for ik in ("zh", "en"):
+                        if isinstance(it.get(ik), str):
+                            it[ik] = _repair_text(it[ik])
+        for field in ("head", "rows"):
+            matrix = b.get(field)
+            if not isinstance(matrix, list):
+                continue
+            for row in matrix:
+                if isinstance(row, list):
+                    for idx, cell in enumerate(row):
+                        if isinstance(cell, str):
+                            row[idx] = _repair_text(cell)
+
+
+_PAGE_NUM_LINE = re.compile(r"^\s*(?:page\s*)?\d{1,6}(?:\s*/\s*\d{1,6})?\s*$", re.I)
+_TOKEN_WORD = re.compile(r"[a-zA-Z0-9]{2,}")
+_ALPHA_WORD = re.compile(r"[a-zA-Z]{4,}")
+_REF_ENTRY = re.compile(r"^\s*(?:\[\d+\]|\d+\.)\s+[A-Z]")
+_FOOTER_NOTICE = re.compile(r"watermark|ieee\s+xplore|open\s+access\s+version|all\s+rights\s+reserved|copyright|©|arxiv:|preprint|accepted\s+version", re.I)
+
+
+def _emitted_english(data: dict) -> str:
+    parts: list[str] = []
+    for b in data.get("blocks") or []:
+        if not isinstance(b, dict):
+            continue
+        for k in ("en", "caption_en", "image_en", "tex"):
+            v = b.get(k)
+            if isinstance(v, str) and v:
+                parts.append(v)
+        for it in b.get("items") or []:
+            if isinstance(it, dict) and isinstance(it.get("en"), str):
+                parts.append(it["en"])
+        for field in ("head", "rows"):
+            for row in b.get(field) or []:
+                if isinstance(row, list):
+                    parts.extend(str(c) for c in row if c)
+                elif row:
+                    parts.append(str(row))
+    for r in data.get("references") or []:
+        if isinstance(r, dict) and isinstance(r.get("text"), str):
+            parts.append(r["text"])
+    return re.sub(r"[^a-z0-9]+", "", " ".join(parts).lower())
+
+
+def _tail_drop_problems(ws: Workspace, batch: list[int], data: dict) -> list[str]:
+    """检测本批最后一页末尾是否有正文被模型漏译（如跨页停在逗号的半句被整句跳过）。"""
+    if not batch or not data.get("blocks") or data.get("references"):
+        return []
+    last_page = batch[-1]
+    raw = prompts._page_text_raw(ws, last_page)
+    if not raw:
+        return []
+    total = ws.load("paper").get("meta", {}).get("page_count") or 0
+    noise = prompts._boiler_lines(ws, total) if total else set()
+    lines = [x.strip() for x in raw.splitlines() if x.strip() and x.strip() not in noise]
+    while lines and (_PAGE_NUM_LINE.match(lines[-1]) or len(lines[-1]) <= 3):
+        lines.pop()
+    if not lines:
+        return []
+    tail_lines: list[str] = []
+    total_len = 0
+    for line in reversed(lines):
+        if _REF_ENTRY.match(line):
+            return []
+        tail_lines.append(line)
+        total_len += len(line)
+        if total_len >= 220:
+            break
+    tail_text = " ".join(reversed(tail_lines))
+    if "http://" in tail_text or "https://" in tail_text or "@" in tail_text or _FOOTER_NOTICE.search(tail_text):
+        return []
+    clause = tail_text[-140:]
+    if len(_ALPHA_WORD.findall(clause)) < 5:
+        return []
+    words = [w.lower() for w in _TOKEN_WORD.findall(clause)]
+    if len(words) < 6:
+        return []
+    trigrams = ["".join(words[i:i + 3]) for i in range(len(words) - 2)][-6:]
+    emitted = _emitted_english(data)
+    if trigrams and not any(tg in emitted for tg in trigrams):
+        excerpt = clause.strip()
+        return [
+            f"第 {last_page} 页末尾疑似漏译原文：“{excerpt}”。请核对原页，把遗漏的句子补全进最后一段（即使跨页停在半句也必须把本页已有部分完整译出）。"  # i18n-ok
+        ]
+    return []
 
 
 def _problems(data: dict) -> list[str]:
@@ -205,13 +305,13 @@ def _one_batch(ws: Workspace, cfg: dict, batch: list[int], total_pages: int, can
         (ws.root / "extract" / f"failed-{batch[0]:03d}.txt").write_text(text, encoding="utf-8")
         raise
     data = _normalize(data, batch, _taken(ws, batch))
-    problems = _problems(data)
+    problems = _problems(data) + _tail_drop_problems(ws, batch, data)
     if problems:  # 给一次修的机会
         say(tr("第 {page} 页起有 {n} 处公式或格式问题，正在让模型修正", page=batch[0], n=len(problems)))
         try:
             fixed = engines.parse_json(engines.run(cfg, prompts.repair(prompts.dump(data), problems), ws.root, None, cancel, meter))
             fixed = _normalize(fixed, batch, _taken(ws, batch))
-            if fixed["blocks"] and len(_problems(fixed)) < len(problems):
+            if fixed["blocks"] and len(_problems(fixed) + _tail_drop_problems(ws, batch, fixed)) < len(problems):
                 data = fixed
         except engines.EngineError as e:
             journal(ws, tr("第 {pages} 页修正失败，保留原译：{err}", pages=batch, err=e))

@@ -130,11 +130,13 @@ def _marks(ws: Workspace, colors: set[str] | None = None) -> str:
         groups.setdefault(color, []).append(line)
     parts, used = [], 0
     for color in ["红", "黄", "绿", "蓝", "无颜色"]:  # i18n-ok
+        header_added = False
         for line in groups.get(color, []):
             if used > MARKS_BUDGET:
                 break
-            if not parts or not parts[-1].startswith(f"【{color}"):  # i18n-ok 发给模型的上下文
+            if not header_added:
                 parts.append(f"【{color}色】" if color != "无颜色" else "【没有颜色的笔记和问题】")  # i18n-ok
+                header_added = True
             parts.append(line)
             used += len(line)
     return ("读者在译文上做的标记（按颜色分组，读者说“红的”“黄色那些”就是指这里；每处附所在段落译文，行内公式是 $TeX$）：\n"  # i18n-ok

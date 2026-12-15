@@ -63,11 +63,17 @@
     if (!current || !bar().classList.contains("open")) return;
     const el = document.getElementById("b-" + current);
     if (!el) return PR.hideBlockbar();
-    const r = el.getBoundingClientRect(), w = bar().offsetWidth;
-    const top = r.top - bar().offsetHeight - 6;
+    const r = el.getBoundingClientRect(), w = bar().offsetWidth, h = bar().offsetHeight;
     if (r.bottom < 60 || r.top > innerHeight) { bar().classList.remove("open"); return; }
+    const prev = el.previousElementSibling;
+    const next = el.nextElementSibling;
+    const aboveTop = r.top - h - 6;
+    const belowTop = r.bottom + 6;
+    const fitsAbove = aboveTop >= 58 && (!prev || prev.getBoundingClientRect().bottom <= aboveTop + 2);
+    const fitsBelow = belowTop + h <= innerHeight - 8 && (!next || next.getBoundingClientRect().top >= belowTop + h - 2);
+    const top = fitsAbove ? aboveTop : (fitsBelow ? belowTop : Math.max(58, aboveTop));
     bar().style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w + 8)) + "px";
-    bar().style.top = Math.max(58, top) + "px";
+    bar().style.top = top + "px";
   }
   PR.hideBlockbar = () => bar().classList.remove("open");
   window.addEventListener("scroll", PR.throttle(placeBar, 30), { passive: true });

@@ -197,8 +197,13 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
     const c: Record<string, number> = {};
     for (const cat of allCategories) c[cat] = 0;
     for (const item of items) {
-      for (const t of item.tags ?? []) {
-        if (c[t] !== undefined) c[t]++;
+      const seen = new Set<string>();
+      for (const raw of item.tags ?? []) {
+        const t = raw.trim();
+        if (t && c[t] !== undefined && !seen.has(t)) {
+          seen.add(t);
+          c[t]++;
+        }
       }
     }
     return c;
@@ -239,13 +244,26 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
     setCategoryBusy(true);
     try {
       const failed: string[] = [];
-      const papersToUpdate = items.filter((i) => (i.tags ?? []).includes(oldName));
-      try {
-        await patchLibraryTags(papersToUpdate.map((p) => ({ id: p.id, tags: (p.tags ?? []).map((t) => (t === oldName ? trimmed : t)) })));
-      } catch {
-        failed.push(...papersToUpdate.map((p) => p.id));
+      const papersToUpdate = items.filter((i) => (i.tags ?? []).some((t) => t.trim() === oldName));
+      if (papersToUpdate.length) {
+        try {
+          await patchLibraryTags(
+            papersToUpdate.map((p) => ({
+              id: p.id,
+              tags: Array.from(
+                new Set(
+                  (p.tags ?? [])
+                    .map((t) => (t.trim() === oldName ? trimmed : t.trim()))
+                    .filter(Boolean),
+                ),
+              ),
+            })),
+          );
+        } catch {
+          failed.push(...papersToUpdate.map((p) => p.id));
+        }
+        await reload();
       }
-      await reload();
       if (failed.length) {
         push(`重命名未完全完成：${failed.length} 篇文献保存失败`, "err");
       } else {
@@ -265,13 +283,20 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
     setCategoryBusy(true);
     try {
       const failed: string[] = [];
-      const papersToUpdate = items.filter((i) => (i.tags ?? []).includes(catName));
-      try {
-        await patchLibraryTags(papersToUpdate.map((p) => ({ id: p.id, tags: (p.tags ?? []).filter((t) => t !== catName) })));
-      } catch {
-        failed.push(...papersToUpdate.map((p) => p.id));
+      const papersToUpdate = items.filter((i) => (i.tags ?? []).some((t) => t.trim() === catName));
+      if (papersToUpdate.length) {
+        try {
+          await patchLibraryTags(
+            papersToUpdate.map((p) => ({
+              id: p.id,
+              tags: (p.tags ?? []).filter((t) => t.trim() !== catName),
+            })),
+          );
+        } catch {
+          failed.push(...papersToUpdate.map((p) => p.id));
+        }
+        await reload();
       }
-      await reload();
       if (failed.length) {
         push(`删除未完全完成：${failed.length} 篇文献保存失败`, "err");
       } else {
@@ -300,7 +325,7 @@ export function LibraryPage({ engineLabel, onOpenReader, onOpenSettings, setting
       );
     }
     if (selectedCategory) {
-      list = list.filter((i) => (i.tags ?? []).includes(selectedCategory));
+      list = list.filter((i) => (i.tags ?? []).some((t) => t.trim() === selectedCategory));
     }
     if (filter === "starred") list = list.filter((i) => i.starred);
     else if (filter === "reading") list = list.filter((i) => i.status === "reading");

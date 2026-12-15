@@ -142,11 +142,15 @@
 
   function highlightBlock(page, blockId) {
     pageNodes.forEach(p => p.hl.classList.remove("on"));
-    const hl = pageNodes[page - 1].hl;
+    const entry = pageNodes[page - 1];
+    if (!entry) return;
+    const hl = entry.hl;
     const loc = blockId && S.layout[blockId];
-    pair(loc && loc.page === page ? blockId : null);
-    if (loc && loc.page === page) {
-      const boxes = boxesOf(loc);
+    const matchMain = loc && loc.page === page;
+    const matchCont = loc && loc.cont && loc.cont.page === page;
+    pair(matchMain || matchCont ? blockId : null);
+    if (matchMain || matchCont) {
+      const boxes = matchMain ? boxesOf(loc) : (loc.cont.boxes || []);
       hl.replaceChildren(...boxes.map(([x0, y0, x1, y1]) => {
         const region = document.createElement("div");
         region.className = "pv-region";

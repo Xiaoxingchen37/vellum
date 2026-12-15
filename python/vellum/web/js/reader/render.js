@@ -103,7 +103,8 @@
       const head = tableRows(b.head).map((r) => "<tr>" + r.map((c, i) => "<th" + style(i) + ">" + cell(c) + "</th>").join("") + "</tr>").join("");
       const rows = tableRows(b.rows).map((r) => "<tr>" + r.map((c, i) => "<td" + style(i) + ">" + cell(c) + "</td>").join("") + "</tr>").join("");
       const table = '<div class="tbl-wrap"><table class="tbl"><thead>' + head + "</thead><tbody>" + rows + "</tbody></table></div>";
-      return b.caption_pos === "above" ? captionHtml(b) + table : table + captionHtml(b);
+      const capPos = b.caption_pos || (S.layout && S.layout[b.id] && S.layout[b.id].caption_pos) || "above";
+      return capPos === "below" ? table + captionHtml(b) : captionHtml(b) + table;
     },
     figure(b) {
       // 图按原 PDF 的物理尺寸（1pt = 4/3 CSS px）显示，和原页一致；版心放不下时 max-width:100% 兜底。

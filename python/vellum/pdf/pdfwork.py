@@ -14,6 +14,7 @@ from pathlib import Path
 from statistics import median
 
 from ..translate import float_order
+from . import page_margins
 from .caption_extent import column as _column, overlap_x as _overlap_x, page_locs as _page_locs
 from .caption_extent import extend_captioned as _extend_captioned
 from ..library.store import Workspace, write_json_atomic
@@ -58,7 +59,7 @@ def extract_text(pdf: Path, out_dir: Path) -> int:
                 # page. Unbounded text includes the off-page content; pdfplumber
                 # also builds and retains a full Python layout for every tile.
                 # Use one native text page for both outputs and close it eagerly.
-                text = tp.get_text_bounded()
+                text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", tp.get_text_bounded())
                 bounds, rotation = page.get_bbox(), page.get_rotation()
                 chars = []
                 count = tp.count_chars()
@@ -120,7 +121,7 @@ def crop(root: Path, page: int, box: list[float], out_name: str, scale: float = 
 
 _MATH = re.compile(r"\$[^$]*\$")
 _ALNUM = re.compile(r"[a-z0-9]")
-LOCATE_VERSION = "8"  # 模型给的图框改由 PDF 图形边界校正、截图不带题注；旧论文打开时重算一次。
+LOCATE_VERSION = "11"  # 表格按单元格内容自动识别表题在上/在下并记录 caption_pos，旧论文打开时重算一次。
 
 
 def _norm(s: str) -> str:
@@ -187,9 +188,37 @@ def locate(root: Path) -> dict:
         return _locate(root)
 
 
+def _in_boxes(char, boxes: list[list[float]]) -> bool:
+    cx, cy = (char[1] + char[3]) / 2, (char[2] + char[4]) / 2
+    return any(b[0] - 0.002 <= cx <= b[2] + 0.002 and b[1] - 0.002 <= cy <= b[3] + 0.002 for b in boxes)
+
+
+def _trim_footer(chars, idx, a: int, end: int, running_boxes: list[list[float]]) -> int:
+    """没有匹配到段尾时，把落入页脚/孤立页码的末尾字符截掉，避免高亮框拖到页底。"""
+    while end > a:
+        c = chars[idx[end]]
+        if _in_boxes(c, running_boxes) or c[4] > 0.94:
+            end -= 1
+        else:
+            break
+    return end
+
+
+def _skip_header(chars, idx, start: int, end: int, running_boxes: list[list[float]]) -> int:
+    while start <= end:
+        c = chars[idx[start]]
+        if _in_boxes(c, running_boxes) or c[2] < 0.06:
+            start += 1
+        else:
+            break
+    return start
+
+
 def _locate(root: Path) -> dict:
     paper = json.loads((root / "paper.json").read_text(encoding="utf-8"))
     extract_dir = root / "extract"
+    max_page = max((b.get("page") or 0 for b in paper.get("blocks", [])), default=0) + 1
+    running = page_margins.running_lines(extract_dir, max_page) if max_page > 0 else {}
     # Blocks may arrive out of page order during parallel translation. Keep only
     # the current/next page streams instead of retaining a whole book's chars.
     @lru_cache(maxsize=2)
@@ -229,11 +258,35 @@ def _locate(root: Path) -> dict:
             if a < 0:
                 continue
             b = text.find(tail, a) if tail else -1
-            end = b + len(tail) - 1 if b >= 0 else min(a + len(_norm(block_english(block))), len(idx) - 1)
+            if b >= 0:
+                end = b + len(tail) - 1
+                src = "text"
+                cont = None
+            else:
+                end = _trim_footer(chars, idx, a, min(a + len(_norm(block_english(block))), len(idx) - 1), running.get(pn, []))
+                src = "head"
+                cont = None
+                if tail:
+                    nxt = stream(pn + 1)
+                    if nxt:
+                        ntext, nidx, nchars = nxt
+                        limit = min(len(ntext), max(len(_norm(block_english(block))), 240))
+                        prefix = text[max(a, end - len(tail) + 1):end + 1]
+                        b2 = (prefix + ntext[:limit]).find(tail)
+                        if b2 >= 0:
+                            nend = b2 + len(tail) - len(prefix) - 1
+                            if nend >= 0:
+                                nstart = _skip_header(nchars, nidx, 0, nend, running.get(pn + 1, []))
+                                if nstart <= nend:
+                                    cont = {"page": pn + 1, "boxes": _boxes(nchars, nidx, nstart, nend)}
+                                    cursor[pn + 1] = max(cursor.get(pn + 1, 0), nend)
+                                    src = "text"
             boxes = _boxes(chars, idx, a, end)
-            layout[bid] = {"page": pn, "box": _bounds(boxes), "src": "text" if b >= 0 else "head"}
+            layout[bid] = {"page": pn, "box": _bounds(boxes), "src": src}
             if len(boxes) > 1:
                 layout[bid]["boxes"] = boxes
+            if cont:
+                layout[bid]["cont"] = cont
             cursor[pn] = end
             break
         else:
@@ -269,7 +322,7 @@ def _clamp_overlaps(layout: dict):
     for locs in by_page.values():
         locs.sort(key=lambda l: l["box"][1])
         for i, cur in enumerate(locs):
-            if cur["src"] not in ("head", "text"):
+            if cur.get("_cont") or cur["src"] not in ("head", "text"):
                 continue
             nxt = next((l for l in locs[i + 1:] if l["_parent"] is not cur["_parent"]
                         and _overlap_x(l["box"], cur["box"][0], cur["box"][2])

@@ -58,11 +58,15 @@ def test_engine(body: dict) -> dict:
 
 def list_models(body: dict) -> dict:
     """设置页“获取模型列表”：{base_url, preset, api_key}；Key 留空或打码时用这家已存的。"""
+    cur_o = config.load().get("openai") or {}
+    preset = str(body.get("preset") or "")
     key = str(body.get("api_key") or "").strip()
     if not key or key.startswith("••••"):
-        key = (config.load()["openai"].get("keys") or {}).get(str(body.get("preset") or ""), "")
+        stored_keys = cur_o.get("keys") or {}
+        key = stored_keys.get(preset) or (cur_o.get("api_key") if preset == cur_o.get("preset") else "")
+    api = body.get("api") or (cur_o.get("api") if preset == cur_o.get("preset") else "")
     try:
-        return {"ok": True, "models": openai_api.models({"base_url": body.get("base_url"), "api_key": key})}
+        return {"ok": True, "models": openai_api.models({"base_url": body.get("base_url"), "api_key": key, "api": api})}
     except engines.EngineError as e:
         return {"ok": False, "message": str(e)[:300]}
 

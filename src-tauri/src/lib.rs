@@ -96,14 +96,5 @@ fn log_line(message: &str) {
     println!("[vellum] {message}");
     // Also append to a log file next to the library so a windowed launch (where
     // stdout goes nowhere) can still be diagnosed.
-    if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        let path = std::path::PathBuf::from(base).join("Vellum").join("shell.log");
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            use std::io::Write;
-            let _ = writeln!(file, "[vellum] {message}");
-        }
-    }
+    sidecar::append_shell_log(&format!("[vellum] {message}"));
 }

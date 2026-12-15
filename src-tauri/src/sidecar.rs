@@ -63,9 +63,24 @@ enum Launcher {
 impl Sidecar {
     /// Locate an interpreter, reserve a port and start the sidecar.
     pub fn start() -> Result<Self, SidecarError> {
-        let (program, launcher) = match frozen_sidecar() {
-            Some(exe) => (exe, Launcher::Frozen),
-            None => (discover_python()?, Launcher::Interpreter),
+        // In debug builds (or when VELLUM_PYTHON is explicitly set), prefer the
+        // live Python source tree so `tauri dev` runs local edits instead of a
+        // stale frozen sidecar left in target/debug/binaries/.
+        let prefer_live = std::env::var_os(PYTHON_ENV_VAR).is_some()
+            || (cfg!(debug_assertions) && find_python_package_root().is_some());
+        let (program, launcher) = if prefer_live {
+            match discover_python() {
+                Ok(py) => (py, Launcher::Interpreter),
+                Err(err) => match frozen_sidecar() {
+                    Some(exe) => (exe, Launcher::Frozen),
+                    None => return Err(err),
+                },
+            }
+        } else {
+            match frozen_sidecar() {
+                Some(exe) => (exe, Launcher::Frozen),
+                None => (discover_python()?, Launcher::Interpreter),
+            }
         };
         let port = pick_port()?;
 
@@ -215,16 +230,18 @@ fn discover_python() -> Result<PathBuf, SidecarError> {
     }
 
     // Known local conda environments used during development.
-    for root in [
-        r"E:\miniforge3",
-        r"C:\Users\Lenovo\miniforge3",
-        r"C:\ProgramData\miniforge3",
-    ] {
+    let mut conda_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(profile) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let base = PathBuf::from(profile);
+        conda_roots.push(base.join("miniforge3"));
+        conda_roots.push(base.join("miniconda3"));
+        conda_roots.push(base.join("anaconda3"));
+    }
+    conda_roots.push(PathBuf::from(r"E:\miniforge3"));
+    conda_roots.push(PathBuf::from(r"C:\ProgramData\miniforge3"));
+    for root in conda_roots {
         for env_name in CONDA_ENV_CANDIDATES {
-            let candidate = Path::new(root)
-                .join("envs")
-                .join(env_name)
-                .join("python.exe");
+            let candidate = root.join("envs").join(env_name).join("python.exe");
             if candidate.exists() {
                 return Ok(candidate);
             }
@@ -332,10 +349,71 @@ fn default_home_root() -> Option<String> {
     Some(format!("{base}\\Vellum"))
 }
 
+const SHELL_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+struct ShellLog {
+    path: PathBuf,
+    file: std::fs::File,
+    size: u64,
+}
+
+static SHELL_LOG: std::sync::Mutex<Option<ShellLog>> = std::sync::Mutex::new(None);
+
+fn open_shell_log(path: &Path) -> Option<ShellLog> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() >= SHELL_LOG_MAX_BYTES {
+            let backup = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(path, &backup);
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Some(ShellLog {
+        path: path.to_path_buf(),
+        file,
+        size,
+    })
+}
+
+/// Append a single line to `{VELLUM_HOME|%LOCALAPPDATA%\Vellum}\shell.log`,
+/// keeping the handle open across calls and rotating once it exceeds 2 MiB.
+pub fn append_shell_log(line: &str) {
+    use std::io::Write;
+    let Some(root) = default_home_root() else {
+        return;
+    };
+    let path = PathBuf::from(root).join("shell.log");
+    let Ok(mut guard) = SHELL_LOG.lock() else {
+        return;
+    };
+    let needs_reopen = match guard.as_ref() {
+        None => true,
+        Some(log) => log.path != path || log.size >= SHELL_LOG_MAX_BYTES,
+    };
+    if needs_reopen {
+        // Drop existing File handle before rotating/reopening (required on Windows).
+        *guard = None;
+        *guard = open_shell_log(&path);
+    }
+    if let Some(log) = guard.as_mut() {
+        if writeln!(log.file, "{line}").is_ok() {
+            log.size = log.size.saturating_add(line.len() as u64 + 1);
+        }
+    }
+}
+
 /// Forward a child stream to the shell log on a background thread.
 fn spawn_log_pump<R: std::io::Read + Send + 'static>(reader: R, tag: &'static str) {
     std::thread::spawn(move || {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader};
         let mut reader = BufReader::new(reader);
         let mut line = String::new();
         loop {
@@ -348,13 +426,7 @@ fn spawn_log_pump<R: std::io::Read + Send + 'static>(reader: R, tag: &'static st
             if text.is_empty() {
                 continue;
             }
-            if let Ok(base) = std::env::var("LOCALAPPDATA") {
-                let path = Path::new(&base).join("Vellum").join("shell.log");
-                let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = writeln!(file, "[sidecar:{tag}] {text}");
-                }
-            }
+            append_shell_log(&format!("[sidecar:{tag}] {text}"));
         }
     });
 }

@@ -161,7 +161,7 @@ export function SettingsDialog({ onClose, onSaved }: Props) {
   const fetchModels = async () => {
     setFetchMsg(null);
     try {
-      const r = await listModels({ base_url: baseUrl, preset, api_key: masked(apiKey) ? "" : apiKey });
+      const r = await listModels({ base_url: baseUrl, preset, api, api_key: masked(apiKey) ? "" : apiKey });
       if (r.ok && r.models?.length) {
         setFetched(r.models);
         setTypingModel(false);

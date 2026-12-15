@@ -8,7 +8,7 @@ from . import langs, sentences
 from ..library.store import Workspace
 
 RULES = """翻译要求：
-- 忠实：保留原文的论证顺序、章节编号、公式、表格、引用号 [n]、限定词（may/suggest/likely/at least）、否定和比较对象。可以调整中文语序、拆长句，读起来要像中文母语者写的学术文字。
+- 忠实完整：保留原文的每一句正文（包括页尾跨页未写完的半句，绝不漏译、跳过或截断）、论证顺序、章节编号、公式、表格、引用号 [n]、限定词（may/suggest/likely/at least）、否定和比较对象。可以调整中文语序、拆长句，读起来要像中文母语者写的学术文字。
 - 只翻译，不解释、不总结、不加原文没有的内容。原文的笔误照录，不要改。
 - 但要留心原文自己的问题：数字前后对不上（表和正文、两张表之间）、公式和文字说的不一致、符号用错、明显的笔误。发现了就写进 checks，正文照录不改；没有就不写，不要为了写而写，也不要写翻译说明。
 - 术语全文统一；首次出现的核心术语写“中文（English）”。已有术语表必须遵守。统计学里 standard error 译“标准误差”。
@@ -106,7 +106,7 @@ _NOTE_PLAIN = re.compile(r"^\s*\d{1,2}\s?[A-Z][a-z]")
 
 def _page_text_raw(ws: Workspace, n: int) -> str:
     p = ws.root / "extract" / f"page-{n:03d}.txt"
-    return p.read_text(encoding="utf-8") if p.exists() else ""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", p.read_text(encoding="utf-8")) if p.exists() else ""
 
 
 def _boiler_lines(ws: Workspace, total_pages: int) -> set[str]:
@@ -217,7 +217,8 @@ def _context(ws: Workspace, pages: list[int], new_blocks: bool = True, skip_head
 
 _PEEK_RULE = """\
 【下面框里是**下一页**的文字，不是本批内容】
-- 只用来补完本批最后一段那句跨页的话；接不上（页首先排着表格、图注或新标题）就当它不存在。
+- 下一页开头可能先排着图、表、图注或页眉，跳过这些浮动元素后若紧接着本批最后一段跨页未完的句子，就把它拼进本批最后一段一起译完；确实接不上（下一页直接是新段落或新标题）就当它不存在。
+- 无论能不能从下一页接上，本批当前页末尾已经出现的文字（哪怕停在逗号或半句）都**必须完整译出，绝不能省略或截断**。
 - 绝不为它建块，也别重复输出：那部分由下一页自己的批次负责，这里重复一遍就成了重复段落。"""
 
 
@@ -227,8 +228,8 @@ def _page_texts(ws: Workspace, pages: list[int]) -> str:
     total = paper.get("meta", {}).get("page_count") or 0
     noise = _boiler_lines(ws, total) if total else set()
     for n in pages:
-        p = ws.root / "extract" / f"page-{n:03d}.txt"
-        raw = p.read_text(encoding="utf-8") if p.exists() else ""
+        # 统一清理 PDF 软连字符等控制字符后再拼入提示词
+        raw = _page_text_raw(ws, n)
         if noise:  # 只去掉整行完全相同的重复行，正文里同样的短句不动
             raw = "\n".join(x for x in raw.splitlines() if x.strip() not in noise)
         texts.append(f"===== 第 {n} 页（抽取的文字，公式和表格可能是乱的）=====\n" + raw)
